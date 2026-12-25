@@ -56,23 +56,18 @@ cv::TickMeter cvtm;
 extern ConvInfoStruct param_pConvInfo[NUM_CONV_LAYER];
 Filters<float> g_pFilters[NUM_CONV_LAYER];
 
-bool param_initialized = false;
-
 void init_parameters()
 {
     for(int i = 0; i < NUM_CONV_LAYER; i++)
         g_pFilters[i] = param_pConvInfo[i];
 }
 
-std::vector<FaceRect> objectdetect_cnn(unsigned char * rgbImageData, int width, int height, int step)
+std::vector<FaceRect> objectdetect_cnn(const unsigned char * rgbImageData, int width, int height, int step)
 {
 
     TIME_START;
-    if (!param_initialized)
-    {
-        init_parameters();
-        param_initialized = true;
-    }
+    static const bool initialized = (init_parameters(), true);
+    (void)initialized;
     TIME_END("init");
 
 
@@ -200,7 +195,11 @@ std::vector<FaceRect> objectdetect_cnn(unsigned char * rgbImageData, int width, 
     return facesInfo;
 }
 
-int* facedetect_cnn(unsigned char * result_buffer, //buffer memory for storing face detection results, !!its size must be 0x9000 Bytes!!
+#define FACEDETECTION_MAX_RESULT_FACES 1024
+static_assert(4 + FACEDETECTION_MAX_RESULT_FACES * 16 * sizeof(short) <= FACEDETECTION_RESULT_BUFFER_SIZE,
+              "the face records must fit in the result buffer");
+
+int* facedetect_cnn(unsigned char * result_buffer, //buffer memory for storing face detection results, !!its size must be FACEDETECTION_RESULT_BUFFER_SIZE (0x9000) Bytes!!
     unsigned char * rgb_image_data, int width, int height, int step) //input image, it must be BGR (three-channel) image!
 {
 
@@ -218,7 +217,7 @@ int* facedetect_cnn(unsigned char * result_buffer, //buffer memory for storing f
     std::vector<FaceRect> faces = objectdetect_cnn(rgb_image_data, width, height, step);
 
     int num_faces =(int)faces.size();
-    num_faces = MIN(num_faces, 1024); //1024 = 0x9000 / (16 * 2 + 4)
+    num_faces = MIN(num_faces, FACEDETECTION_MAX_RESULT_FACES);
 
     int * pCount = (int *)result_buffer;
     pCount[0] = num_faces;

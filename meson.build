@@ -1,25 +1,34 @@
 project('vlc-facedetection', 'cpp',
         version: '1.0.0',
-        default_options: ['cpp_std=c++17', 'warning_level=3']
+        default_options: ['cpp_std=c++17', 'warning_level=3', 'buildtype=release']
 )
 
 cc  = meson.get_compiler('cpp')
 inc = include_directories('.')
 
-openmp_dep = dependency('openmp', required: get_option('openmp'))
+# `required: false` would still use OpenMP when found, so the lookup only happens when it is wanted.
+if get_option('openmp')
+    openmp_dep = dependency('openmp')
+else
+    openmp_dep = dependency('', required: false)
+endif
 
 cpp_args = []
 if get_option('extra_warnings')
     cpp_args += ['-Wall', '-Wextra', '-Wpedantic']
 endif
-if get_option('enable_avx2')
-    cpp_args += ['-D_ENABLE_AVX2', '-mavx2', '-mfma']
-endif
+
+# facedetectcnn.h rejects more than one SIMD level, so only one is chosen: AVX512, then NEON, then AVX2.
+simd = 'none'
 if get_option('enable_avx512')
+    simd = 'avx512'
     cpp_args += ['-D_ENABLE_AVX512', '-mavx512f', '-mavx512bw', '-mavx512dq', '-mavx512vl']
-endif
-if get_option('enable_neon')
+elif get_option('enable_neon')
+    simd = 'neon'
     cpp_args += ['-D_ENABLE_NEON']
+elif get_option('enable_avx2') and host_machine.cpu_family() in ['x86', 'x86_64']
+    simd = 'avx2'
+    cpp_args += ['-D_ENABLE_AVX2', '-mavx2', '-mfma']
 endif
 if host_machine.system() == 'darwin'
     cpp_args += ['-fvisibility=hidden']
@@ -45,6 +54,31 @@ face_lib = static_library(
     pic: true,
     install: false
 )
+
+# Tests need no VLC and are never installed. They link the static library, so the model symbols are all there.
+test_facedetection = executable(
+    'test_facedetection',
+    'tests/test_facedetection.cpp',
+    include_directories: inc,
+    cpp_args: cpp_args,
+    dependencies: common_deps,
+    link_with: face_lib,
+    build_by_default: false,
+    install: false
+)
+test_init_race = executable(
+    'test_init_race',
+    'tests/test_init_race.cpp',
+    include_directories: inc,
+    cpp_args: cpp_args,
+    dependencies: common_deps + [dependency('threads')],
+    link_with: face_lib,
+    build_by_default: false,
+    install: false
+)
+test('facedetection', test_facedetection)
+test('init_race', test_init_race)
+test('build_config', find_program('python3'), args: ['-I', files('tests/test_build_config.py'), meson.project_source_root()], timeout: 600)
 
 build_plugin = get_option('build_vlc_plugin')
 
@@ -92,8 +126,6 @@ endif
 
 summary({
             'OpenMP': openmp_dep.found(),
-            'AVX2': get_option('enable_avx2'),
-            'AVX512': get_option('enable_avx512'),
-            'NEON': get_option('enable_neon'),
             'Build VLC plugin': build_plugin,
         }, section: 'Build configuration', bool_yn: true)
+summary({'SIMD': simd}, section: 'Build configuration')

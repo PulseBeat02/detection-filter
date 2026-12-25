@@ -34,12 +34,14 @@ jobs:
             shell: msys2 {0}
             msystem: UCRT64
             openmp: libgomp:p
+            link: -Dcpp_link_args=-static
             simd: -Denable_avx2=true
           - name: windows-arm64
             os: windows-11-arm
             shell: msys2 {0}
             msystem: CLANGARM64
             openmp: llvm-openmp:p
+            link: -Dcpp_link_args=-static
             simd: -Denable_avx2=false -Denable_neon=true
           - name: macos-x64
             os: macos-15-intel
@@ -73,6 +75,8 @@ jobs:
           brew install meson ninja pkg-config libomp bison
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
           LIBOMP=$(brew --prefix libomp)
+          # the runner is thrown away; without the dylib both -lomp and meson's find_library resolve to libomp.a
+          rm -f "$LIBOMP"/lib/libomp*.dylib
           echo "CPPFLAGS=-I$LIBOMP/include" >> "$GITHUB_ENV"
           echo "LDFLAGS=-L$LIBOMP/lib" >> "$GITHUB_ENV"
 
@@ -106,6 +110,10 @@ jobs:
           meson compile -C build
           meson install -C build
           LIB_DIR=$(dirname "$(find "$PREFIX" \( -name libvlccore.so -o -name libvlccore.dylib -o -name libvlccore.dll.a \) -print -quit)")
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            # meson install gives the dylib an absolute install name under $RUNNER_TEMP, which the plugin would record
+            install_name_tool -id "@rpath/$(basename "$(otool -D "$LIB_DIR/libvlccore.dylib" | tail -n 1)")" "$LIB_DIR/libvlccore.dylib"
+          fi
           PLUGIN_INCLUDE_DIR=$(dirname "$(find "$PREFIX" -name vlc_plugin.h -print -quit)")
           INCLUDE_DIR=$(dirname "$(dirname "$PLUGIN_INCLUDE_DIR")")
           PKG_DIR="$PREFIX/lib/pkgconfig"
@@ -115,20 +123,66 @@ jobs:
             echo 'Name: VLC plugin API'
             echo 'Description: VLC media player plugin interface'
             echo "Cflags: -I$INCLUDE_DIR -I$PLUGIN_INCLUDE_DIR -D_FILE_OFFSET_BITS=64"
-            echo "Libs: -L$LIB_DIR -lvlccore"
+            if [ "$RUNNER_OS" = "Windows" ]; then
+              # -static makes the linker skip import libraries found through -l, so name the file
+              echo "Libs: $LIB_DIR/libvlccore.dll.a"
+            else
+              echo "Libs: -L$LIB_DIR -lvlccore"
+            fi
           } > "$PKG_DIR/vlc-plugin.pc"
           cat "$PKG_DIR/vlc-plugin.pc"
           echo "VLC_PKG_CONFIG_PATH=$PKG_DIR" >> "$GITHUB_ENV"
 
       - name: Configure
-        run: meson setup build -Dbuildtype=release "-Dpkg_config_path=$VLC_PKG_CONFIG_PATH" -Dbuild_vlc_plugin=true -Dopenmp=true ${{ matrix.simd }}
+        run: meson setup build -Dbuildtype=release "-Dpkg_config_path=$VLC_PKG_CONFIG_PATH" -Dbuild_vlc_plugin=true -Dopenmp=true ${{ matrix.link }} ${{ matrix.simd }}
 
       - name: Build
         run: meson compile -C build
 
+      - name: Test
+        run: meson test -C build --print-errorlogs
+
       - name: Stage artifacts
+        run: meson install -C build
+
+      - name: Check plugin dependencies
         run: |
-          meson install -C build
+          PLUGIN=$(find build/vlc-plugins/video_filter -type f \( -name '*.so' -o -name '*.dylib' -o -name '*.dll' \) -print -quit)
+          if [ -z "$PLUGIN" ]; then
+            echo "No staged plugin found!" >&2
+            exit 1
+          fi
+          case "$RUNNER_OS" in
+            macOS)
+              DEPENDENCIES=$(otool -L "$PLUGIN" | tail -n +2 | awk '{print $1}')
+              FORBIDDEN='/opt/homebrew|/usr/local/(opt|Cellar|lib)|libomp'
+              ;;
+            Windows)
+              DEPENDENCIES=$(objdump -p "$PLUGIN" | awk '/DLL Name:/ {print $3}')
+              FORBIDDEN='libgomp|libomp|libstdc\+\+|libc\+\+|libgcc|libunwind|libwinpthread'
+              ;;
+            *)
+              DEPENDENCIES=$(readelf -d "$PLUGIN" | grep -E 'NEEDED|RPATH|RUNPATH' || true)
+              MISSING=$(ldd "$PLUGIN" | grep 'not found' | grep -v libvlccore || true)
+              if [ -n "$MISSING" ]; then
+                echo "Unresolved libraries:" >&2
+                echo "$MISSING" >&2
+                exit 1
+              fi
+              FORBIDDEN='/opt/homebrew'
+              ;;
+          esac
+          echo "$DEPENDENCIES"
+          OFFENDERS=$(echo "$DEPENDENCIES" | grep -E -i -e "$FORBIDDEN" || true)
+          OFFENDERS="$OFFENDERS$(echo "$DEPENDENCIES" | grep -F -e "$RUNNER_TEMP" || true)"
+          if [ -n "$OFFENDERS" ]; then
+            echo "The plugin depends on libraries that only exist on the build machine!" >&2
+            echo "$OFFENDERS" >&2
+            exit 1
+          fi
+
+      - name: Package artifacts
+        run: |
           mkdir -p dist
           tar -czf "dist/detection-filter-${{ matrix.name }}.tar.gz" -C build/vlc-plugins video_filter
           tar -tzf "dist/detection-filter-${{ matrix.name }}.tar.gz"
@@ -180,11 +234,12 @@ jobs:
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "prerelease=$PRERELEASE" >> "$GITHUB_OUTPUT"
+          DELIM="EOF_$(openssl rand -hex 16)"
           {
-            echo "name<<META_EOF"
+            echo "name<<$DELIM"
             echo "$NAME"
-            echo "META_EOF"
-            echo "body<<META_EOF"
+            echo "$DELIM"
+            echo "body<<$DELIM"
             echo "Automated build from commit \`$SHORT_SHA\` (${GITHUB_SHA})."
             echo ""
             echo "**$COMMIT_SUBJECT**"
@@ -192,16 +247,28 @@ jobs:
               echo ""
               echo "$COMMIT_BODY"
             fi
-            echo "META_EOF"
+            echo "$DELIM"
           } >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ steps.meta.outputs.tag }}
-          name: ${{ steps.meta.outputs.name }}
-          body: ${{ steps.meta.outputs.body }}
-          prerelease: ${{ steps.meta.outputs.prerelease }}
-          target_commitish: ${{ github.sha }}
-          files: artifacts/**/*
-          fail_on_unmatched_files: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          RELEASE_NAME: ${{ steps.meta.outputs.name }}
+          RELEASE_BODY: ${{ steps.meta.outputs.body }}
+          PRERELEASE: ${{ steps.meta.outputs.prerelease }}
+        run: |
+          # gh from the runner image instead of a third-party action that holds a write token
+          mapfile -t FILES < <(find artifacts -type f)
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "No artifacts to publish!" >&2
+            exit 1
+          fi
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release edit "$TAG" --title "$RELEASE_NAME" --notes "$RELEASE_BODY" --prerelease="$PRERELEASE"
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+          else
+            gh release create "$TAG" "${FILES[@]}" --title "$RELEASE_NAME" --notes "$RELEASE_BODY" \
+              --prerelease="$PRERELEASE" --target "$GITHUB_SHA"
+          fi

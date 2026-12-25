@@ -30,6 +30,16 @@ build/libfacedetection.a
 build/vlc-plugins/video_filter/libfacedetection_plugin.so
 ```
 
+Builds default to `buildtype=release`; pass `-Dbuildtype=debug` for a debug build. `-Dopenmp=false` really builds
+without OpenMP. Only one SIMD level is used: `-Denable_avx512=true` wins over `-Denable_neon=true`, which wins over
+`-Denable_avx2=true` (the default, which applies on x86 only).
+
+The tests need no VLC. Run them with:
+
+```bash
+meson test -C build
+```
+
 ## Licensing
 
 This project is licensed under the GPLv3 license. See the [LICENSE](https://code.videolan.org/videolan/vlc#license) file for details. We follow the same rules

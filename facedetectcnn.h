@@ -45,7 +45,9 @@ the use of this software, even if advised of the possibility of such damage.
 //#define _ENABLE_NEON //Please enable it if ARM CPU
 
 
-FACEDETECTION_EXPORT int * facedetect_cnn(unsigned char * result_buffer, //buffer memory for storing face detection results, !!its size must be 0x20000 Bytes!!
+#define FACEDETECTION_RESULT_BUFFER_SIZE 0x9000
+
+FACEDETECTION_EXPORT int * facedetect_cnn(unsigned char * result_buffer, //buffer memory for storing face detection results, !!its size must be FACEDETECTION_RESULT_BUFFER_SIZE (0x9000) Bytes!!
                     unsigned char * rgb_image_data, int width, int height, int step); //input image, it must be BGR (three channels) insteed of RGB image!
 
 /*
@@ -90,6 +92,7 @@ DO NOT EDIT the following code if you don't really understand it.
 #endif
 
 #include <string.h>
+#include <new>
 #include <vector>
 #include <iostream>
 #include <typeinfo>
@@ -184,7 +187,12 @@ public:
     void setZero()
     {
         if(data)
-            memset(data, 0, channelStep * rows * cols);
+            memset(data, 0, byteSize());
+    }
+
+    inline size_t byteSize() const
+    {
+        return size_t(rows) * cols * channelStep;
     }
 
     inline bool isEmpty() const
@@ -206,7 +214,7 @@ public:
             this->channelStep = channels * sizeof(T);
         else
             this->channelStep = (channels * sizeof(T)) + (_MALLOC_ALIGN / 8) - remBytes;
-        data = (T*)myAlloc(size_t(rows) * cols * this->channelStep);
+        data = (T*)myAlloc(byteSize());
 
         if (data == nullptr)
         {
@@ -214,7 +222,8 @@ public:
                 << rows << "*"
                 << cols << "*"
                 << channels << std::endl;
-            return false;
+            setNULL();
+            throw std::bad_alloc();
         }
         
         //memset(data, 0, width * height * channelStep);
