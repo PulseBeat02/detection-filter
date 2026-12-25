@@ -77,10 +77,9 @@ test_init_race = executable(
     install: false
 )
 # an oversized allocation has to fail with bad_alloc, not abort the sanitizer's allocator
-sanitizer_env = {
-    'ASAN_OPTIONS': 'halt_on_error=1:abort_on_error=1:allocator_may_return_null=1',
-    'TSAN_OPTIONS': 'allocator_may_return_null=1',
-}
+sanitizer_env = environment()
+sanitizer_env.prepend('ASAN_OPTIONS', 'halt_on_error=1:abort_on_error=1:allocator_may_return_null=1', separator: ':')
+sanitizer_env.prepend('TSAN_OPTIONS', 'allocator_may_return_null=1', separator: ':')
 test('facedetection', test_facedetection, env: sanitizer_env)
 test('init_race', test_init_race)
 test('build_config', find_program('python3'), args: ['-I', files('tests/test_build_config.py'), meson.project_source_root()], timeout: 600)
