@@ -34,10 +34,12 @@ Builds default to `buildtype=release`; pass `-Dbuildtype=debug` for a debug buil
 without OpenMP. Only one SIMD level is used: `-Denable_avx512=true` wins over `-Denable_neon=true`, which wins over
 `-Denable_avx2=true` (the default, which applies on x86 only).
 
-The tests need no VLC. Run them with:
+The tests need no VLC, but the build directory above is configured for the plugin and needs the VLC 4 development
+files. To run the tests without them, configure a separate build directory:
 
 ```bash
-meson test -C build
+meson setup build-tests -Dbuild_vlc_plugin=false
+meson test -C build-tests
 ```
 
 ## Licensing

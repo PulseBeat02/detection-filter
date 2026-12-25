@@ -1,6 +1,7 @@
 # Checks of the build configuration (meson.build) and of the workflow. Standard library only.
 # Usage: python3 -I test_build_config.py [source-directory]
 import json
+import platform
 import re
 import shutil
 import subprocess
@@ -13,6 +14,7 @@ SOURCE_DIRECTORY: Path = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else P
 LIBRARY_SOURCE: str = "facedetectcnn.cpp"
 SHA_PATTERN: re.Pattern = re.compile(r"@[0-9a-f]{40}(\s|$)")
 COMPILERS: list[str] = ["g++", "clang++", "c++"]
+X86_MACHINES: tuple[str, ...] = ("x86_64", "amd64", "i386", "i686", "x86")
 
 CROSS_FILE: str = """[binaries]
 cpp = '{compiler}'
@@ -89,9 +91,10 @@ class BuildConfigTest(unittest.TestCase):
         self.assertNotIn("-mavx2", flags)
 
     def test_default_avx2_is_used_on_x86(self) -> None:
-        flags: list[str] = self.library_flags(self.configure(["-Dopenmp=false"]))
-        if "-D_ENABLE_AVX2" not in flags:
+        if platform.machine().lower() not in X86_MACHINES:
             self.skipTest("the host is not an x86 machine")
+        flags: list[str] = self.library_flags(self.configure(["-Dopenmp=false"]))
+        self.assertIn("-D_ENABLE_AVX2", flags)
         self.assertIn("-mavx2", flags)
 
     def test_arm_gets_no_avx2_flag(self) -> None:

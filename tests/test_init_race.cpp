@@ -9,7 +9,11 @@
  * (at your option) any later version.
  *
  * This is an executable of its own, so that its first call is the first one
- * of the process. Run it under ThreadSanitizer for a reliable verdict.
+ * of the process. Run it under ThreadSanitizer for a reliable verdict:
+ *   meson setup build-tsan -Dbuild_vlc_plugin=false -Dopenmp=false -Db_sanitize=thread
+ *   meson test -C build-tsan
+ * OpenMP must be off: libgomp is not instrumented for ThreadSanitizer, so its
+ * barriers are invisible and the convolution loops would report false races.
  *****************************************************************************/
 
 #include <atomic>

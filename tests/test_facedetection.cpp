@@ -89,17 +89,35 @@ static void test_visible_face()
     CHECK( !facedetection_has_visible_face( p_faces, 0, 0 ) );
 }
 
-/* Frame without padding, so that the sanitizers see every stray write. */
+/* Frame whose buffer is exactly i_stride * i_height bytes, so that the sanitizers see every stray write.
+ * Without an explicit stride the rows have no padding. */
 class frame
 {
 public:
-    frame( const int i_width, const int i_height ) : i_width( i_width ), i_height( i_height ),
-        p_pixels( static_cast<size_t> ( i_width ) * i_height * 3, 0 ) {}
+    frame( const int i_width, const int i_height, const int i_row_bytes = 0 ) : i_width( i_width ), i_height( i_height ),
+        i_stride( i_row_bytes != 0 ? i_row_bytes : i_width * 3 ),
+        p_pixels( static_cast<size_t> ( i_stride ) * i_height, 0 ) {}
 
     bool drawn( const int i_x, const int i_y ) const
     {
-        const uint8_t *p = &p_pixels[ ( static_cast<size_t> ( i_y ) * i_width + i_x ) * 3 ];
+        const uint8_t *p = &p_pixels[ static_cast<size_t> ( i_y ) * i_stride + static_cast<size_t> ( i_x ) * 3 ];
         return p[0] != 0 || p[1] != 0 || p[2] != 0;
+    }
+
+    void fill_padding( const uint8_t i_value )
+    {
+        for ( int i_y = 0; i_y < i_height; i_y++ )
+            for ( int i_i = i_width * 3; i_i < i_stride; i_i++ )
+                p_pixels[ static_cast<size_t> ( i_y ) * i_stride + i_i ] = i_value;
+    }
+
+    bool padding_is( const uint8_t i_value ) const
+    {
+        for ( int i_y = 0; i_y < i_height; i_y++ )
+            for ( int i_i = i_width * 3; i_i < i_stride; i_i++ )
+                if ( p_pixels[ static_cast<size_t> ( i_y ) * i_stride + i_i ] != i_value )
+                    return false;
+        return true;
     }
 
     /* whether every drawn pixel is inside [i_left, i_right) x [i_top, i_bottom) */
@@ -121,14 +139,22 @@ public:
         return i_count;
     }
 
-    void draw( const int i_x, const int i_y, const int i_w, const int i_h, const unsigned int i_thickness )
+    /* the box is given in a downscaled picture of i_downscale_width x i_downscale_height */
+    void draw( const int i_x, const int i_y, const int i_w, const int i_h, const unsigned int i_thickness,
+               const int i_downscale_width, const int i_downscale_height )
     {
         const unsigned int p_color[3] = { 255, 255, 255 };
-        draw_rectangle( p_pixels.data(), i_x, i_y, i_w, i_h, i_width, i_height, i_width * 3,
-                        i_width, i_height, p_color, i_thickness );
+        draw_rectangle( p_pixels.data(), i_x, i_y, i_w, i_h, i_width, i_height, i_stride,
+                        i_downscale_width, i_downscale_height, p_color, i_thickness );
     }
 
-    int i_width, i_height;
+    /* the downscaled picture is the frame itself, so the scale factor is 1 */
+    void draw( const int i_x, const int i_y, const int i_w, const int i_h, const unsigned int i_thickness )
+    {
+        draw( i_x, i_y, i_w, i_h, i_thickness, i_width, i_height );
+    }
+
+    int i_width, i_height, i_stride;
     std::vector<uint8_t> p_pixels;
 };
 
@@ -153,10 +179,39 @@ static void test_negative_box_stays_at_the_top_left()
 static void test_box_scales_and_clips_at_the_far_edges()
 {
     frame f( 200, 100 );
-    f.draw( 150, 40, 100, 100, 1 ); // the downscaled size is 200x100
+    f.draw( 75, 10, 50, 25, 1, 100, 25 ); // scale 2 across and 4 down: [150, 250) x [40, 140) before clipping
     CHECK( f.drawn_only_inside( 150, 40, 200, 100 ) );
     CHECK( f.drawn( 150, 40 ) );
     CHECK( f.drawn( 199, 99 ) );
+}
+
+static void test_scale_factors_differ_across_and_down()
+{
+    frame f( 200, 100 );
+    f.draw( 10, 5, 20, 10, 1, 100, 25 ); // scale 2 across and 4 down: exactly [20, 60) x [20, 60)
+    CHECK( f.drawn_only_inside( 20, 20, 60, 60 ) );
+    CHECK( f.drawn( 20, 20 ) );
+    CHECK( f.drawn( 59, 20 ) );
+    CHECK( f.drawn( 20, 59 ) );
+    CHECK( f.drawn( 59, 59 ) );
+    CHECK( !f.drawn( 30, 30 ) );
+    CHECK( f.count() == 40 * 40 - 38 * 38 );
+}
+
+static void test_rows_are_stepped_by_the_stride()
+{
+    const unsigned char i_sentinel = 0xAB;
+    frame f( 50, 20, 50 * 3 + 16 );
+    f.fill_padding( i_sentinel );
+    f.draw( 30, 5, 20, 10, 2 ); // reaches the right edge, where the padding starts
+
+    CHECK( f.drawn( 30, 5 ) );
+    CHECK( f.drawn( 49, 5 ) );
+    CHECK( f.drawn( 30, 14 ) );
+    CHECK( f.drawn( 49, 14 ) );
+    CHECK( f.drawn_only_inside( 30, 5, 50, 15 ) );
+    CHECK( f.count() == 20 * 10 - 16 * 6 );
+    CHECK( f.padding_is( i_sentinel ) );
 }
 
 static void test_thickness_is_limited_to_the_box()
@@ -277,6 +332,8 @@ int main()
     test_visible_face();
     test_negative_box_stays_at_the_top_left();
     test_box_scales_and_clips_at_the_far_edges();
+    test_scale_factors_differ_across_and_down();
+    test_rows_are_stepped_by_the_stride();
     test_thickness_is_limited_to_the_box();
     test_border_color();
     test_downscale_size();
