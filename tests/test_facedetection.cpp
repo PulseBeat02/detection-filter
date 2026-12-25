@@ -9,6 +9,7 @@
  * (at your option) any later version.
  *****************************************************************************/
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -17,6 +18,7 @@
 
 #include "facedetectcnn.h"
 #include "facedetection_util.h"
+#include "face_image.h"
 
 static int g_failures = 0;
 
@@ -310,19 +312,60 @@ static void test_failed_allocation_throws()
     CHECK( small.data != nullptr );
 }
 
+static constexpr float DETECTION_SCORE_THRESHOLD = 0.5f;
+static constexpr float DETECTION_MINIMUM_IOU = 0.5f;
+static constexpr size_t RESULT_BUFFER_MAX_FACES = 1024;
+
+/* intersection over union of two boxes given as x, y, width, height */
+static float box_iou( const int i_ax, const int i_ay, const int i_aw, const int i_ah,
+                      const int i_bx, const int i_by, const int i_bw, const int i_bh )
+{
+    const int i_left = std::max( i_ax, i_bx );
+    const int i_top = std::max( i_ay, i_by );
+    const int i_right = std::min( i_ax + i_aw, i_bx + i_bw );
+    const int i_bottom = std::min( i_ay + i_ah, i_by + i_bh );
+    if ( i_right <= i_left || i_bottom <= i_top )
+        return 0.0f;
+
+    const float f_intersection = static_cast<float> ( i_right - i_left ) * static_cast<float> ( i_bottom - i_top );
+    const float f_union = static_cast<float> ( i_aw ) * i_ah + static_cast<float> ( i_bw ) * i_bh - f_intersection;
+    return f_intersection / f_union;
+}
+
 static void test_detection_links_through_the_header()
 {
-    const int i_width = 64;
-    const int i_height = 64;
-    const std::vector<unsigned char> p_image( static_cast<size_t> ( i_width ) * i_height * 3, 128 );
-    const unsigned char *p_data = p_image.data();
-    const std::vector<FaceRect> faces = objectdetect_cnn( p_data, i_width, i_height, i_width * 3 );
-    CHECK( faces.size() < 100000 );
+    std::vector<unsigned char> p_image = face_image_create();
+    const std::vector<FaceRect> faces = objectdetect_cnn( p_image.data(), FACE_IMAGE_WIDTH, FACE_IMAGE_HEIGHT,
+                                                          FACE_IMAGE_STEP );
+
+    bool b_face_found = false;
+    for ( const FaceRect &face : faces )
+        if ( face.score >= DETECTION_SCORE_THRESHOLD &&
+             box_iou( face.x, face.y, face.w, face.h, FACE_IMAGE_BOX_X, FACE_IMAGE_BOX_Y, FACE_IMAGE_BOX_W,
+                      FACE_IMAGE_BOX_H ) >= DETECTION_MINIMUM_IOU )
+            b_face_found = true;
+    CHECK( b_face_found );
 
     alignas( 16 ) unsigned char p_buffer[FACEDETECTION_RESULT_BUFFER_SIZE] = {};
-    int *p_results = facedetect_cnn( p_buffer, const_cast<unsigned char*> ( p_data ), i_width, i_height, i_width * 3 );
+    int *p_results = facedetect_cnn( p_buffer, p_image.data(), FACE_IMAGE_WIDTH, FACE_IMAGE_HEIGHT, FACE_IMAGE_STEP );
     CHECK( p_results != nullptr );
-    CHECK( p_results[0] >= 0 );
+    if ( p_results == nullptr )
+        return;
+
+    const int i_expected_count = static_cast<int> ( std::min( faces.size(), RESULT_BUFFER_MAX_FACES ) );
+    CHECK( p_results[0] == i_expected_count );
+    for ( int i_i = 0; i_i < i_expected_count && i_i < p_results[0]; i_i++ )
+    {
+        const FaceRect &face = faces[ i_i ];
+        const short *p = reinterpret_cast<const short*> ( p_results + 1 ) + 16 * i_i;
+        CHECK( p[0] == static_cast<short> ( face.score * 100 ) );
+        CHECK( p[1] == face.x );
+        CHECK( p[2] == face.y );
+        CHECK( p[3] == face.w );
+        CHECK( p[4] == face.h );
+        for ( int i_landmark = 0; i_landmark < 10; i_landmark++ )
+            CHECK( p[ 5 + i_landmark ] == face.lm[ i_landmark ] );
+    }
 }
 
 int main()

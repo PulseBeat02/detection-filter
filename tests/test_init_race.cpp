@@ -24,10 +24,9 @@
 #include <vector>
 
 #include "facedetectcnn.h"
+#include "face_image.h"
 
 static constexpr int THREAD_COUNT = 6;
-static constexpr int IMAGE_WIDTH = 96;
-static constexpr int IMAGE_HEIGHT = 96;
 
 struct result_buffer
 {
@@ -41,14 +40,12 @@ static void detect( std::vector<unsigned char> &image, result_buffer *p_buffer, 
     while ( p_ready->load() < THREAD_COUNT )
         std::this_thread::yield();
 
-    facedetect_cnn( p_buffer->p_data, image.data(), IMAGE_WIDTH, IMAGE_HEIGHT, IMAGE_WIDTH * 3 );
+    facedetect_cnn( p_buffer->p_data, image.data(), FACE_IMAGE_WIDTH, FACE_IMAGE_HEIGHT, FACE_IMAGE_STEP );
 }
 
 int main()
 {
-    std::vector<unsigned char> image( IMAGE_WIDTH * IMAGE_HEIGHT * 3 );
-    for ( size_t i_i = 0; i_i < image.size(); i_i++ )
-        image[ i_i ] = static_cast<unsigned char> ( ( i_i * 7 + i_i / 11 ) % 251 );
+    std::vector<unsigned char> image = face_image_create();
 
     std::vector<result_buffer> buffers( THREAD_COUNT + 1 );
     std::atomic<int> ready( 0 );
@@ -59,7 +56,16 @@ int main()
         thread.join();
 
     // the reference run comes after all the racing ones
-    facedetect_cnn( buffers[THREAD_COUNT].p_data, image.data(), IMAGE_WIDTH, IMAGE_HEIGHT, IMAGE_WIDTH * 3 );
+    facedetect_cnn( buffers[THREAD_COUNT].p_data, image.data(), FACE_IMAGE_WIDTH, FACE_IMAGE_HEIGHT, FACE_IMAGE_STEP );
+
+    // without a face the buffers would be all zero and the comparison below would prove nothing
+    int i_reference_count = 0;
+    memcpy( &i_reference_count, buffers[THREAD_COUNT].p_data, sizeof ( i_reference_count ) );
+    if ( i_reference_count <= 0 )
+    {
+        fprintf( stderr, "the reference run found no face (count %d)\n", i_reference_count );
+        return 1;
+    }
 
     int i_failures = 0;
     for ( int i_i = 0; i_i < THREAD_COUNT; i_i++ )
